@@ -1,0 +1,262 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function ownsEmployee(employeeId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+        get(/databases/$(database)/documents/employees/$(employeeId)).data.authUid == request.auth.uid &&
+        get(/databases/$(database)/documents/employees/$(employeeId)).data.active != false;
+    }
+
+    match /admins/{adminId} {
+      allow read: if isAdmin() && adminId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /employees/{employeeId} {
+      allow get: if isAdmin() || ownsEmployee(employeeId);
+      allow list: if isAdmin() ||
+        (signedIn() &&
+         resource.data.authUid == request.auth.uid &&
+         resource.data.get('active', true) != false);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /projectSites/{siteId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /shifts/{shiftId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /holidays/{holidayId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /attendance/{attendanceId} {
+      function lockRef() {
+        return /databases/$(database)/documents/attendance/$('__attendance_lock__' + request.auth.uid);
+      }
+
+      function sessionRef(sessionId) {
+        return /databases/$(database)/documents/attendance/$(attendanceId)/sessions/$(sessionId);
+      }
+
+      function lockTargetsParentAfter(sessionId) {
+        return existsAfter(lockRef()) &&
+          getAfter(lockRef()).data.ownerUid == request.auth.uid &&
+          getAfter(lockRef()).data.employeeId == request.resource.data.employeeId &&
+          getAfter(lockRef()).data.active == true &&
+          getAfter(lockRef()).data.activeAttendanceId == attendanceId &&
+          getAfter(lockRef()).data.activeSessionId == sessionId;
+      }
+
+      function validModernSessionAfter(sessionId) {
+        return existsAfter(sessionRef(sessionId)) &&
+          getAfter(sessionRef(sessionId)).data.ownerUid == request.auth.uid &&
+          getAfter(sessionRef(sessionId)).data.employeeId == request.resource.data.employeeId &&
+          getAfter(sessionRef(sessionId)).data.active == true &&
+          getAfter(sessionRef(sessionId)).data.get('checkOutTime', null) == null;
+      }
+
+      function validLegacyParentAfter(sessionId) {
+        return sessionId == 'legacy_' + attendanceId &&
+          getAfter(lockRef()).data.get('activeSessionIsLegacy', false) == true &&
+          request.resource.data.get('checkInTime', null) != null &&
+          request.resource.data.get('checkOutTime', null) == null;
+      }
+
+      function validActiveParentAfter(sessionId) {
+        return lockTargetsParentAfter(sessionId) &&
+          (getAfter(lockRef()).data.get('activeSessionIsLegacy', false) == true
+            ? validLegacyParentAfter(sessionId)
+            : validModernSessionAfter(sessionId));
+      }
+
+      function lockReleasedFromParentAfter() {
+        return !existsAfter(lockRef()) ||
+          getAfter(lockRef()).data.get('activeAttendanceId', null) != attendanceId;
+      }
+
+      function parentWasActiveBefore() {
+        let previousStatus = resource.data.get('status', '');
+        return resource.data.get('active', false) == true ||
+          (resource.data.get('checkOutTime', null) == null &&
+           resource.data.get('checkInTime', null) != null &&
+           (previousStatus == 'Present' ||
+            previousStatus == 'Interrupted' ||
+            previousStatus == 'Lunch Break' ||
+            previousStatus == 'Absent'));
+      }
+
+      function validClosedParentAfter(previousSessionId) {
+        return request.resource.data.get('active', false) != true &&
+          request.resource.data.get('activeSessionId', null) == null &&
+          lockReleasedFromParentAfter() &&
+          (previousSessionId == null
+            ? (!parentWasActiveBefore() ||
+               request.resource.data.get('checkOutTime', null) != null)
+            : (previousSessionId == 'legacy_' + attendanceId
+                ? request.resource.data.get('checkOutTime', null) != null
+                : existsAfter(sessionRef(previousSessionId)) &&
+                  getAfter(sessionRef(previousSessionId)).data.active == false &&
+                  getAfter(sessionRef(previousSessionId)).data.get('checkOutTime', null) != null));
+      }
+
+      function validParentPointerAfter() {
+        let recordType = request.resource.data.get('recordType', '');
+        let activeSessionId = request.resource.data.get('activeSessionId', null);
+        let previousSessionId = resource.data.get('activeSessionId', null);
+        return recordType != 'attendanceDay' ||
+          (request.resource.data.get('active', false) == true
+            ? activeSessionId != null && validActiveParentAfter(activeSessionId)
+            : validClosedParentAfter(previousSessionId));
+      }
+
+      function validLockTargetAfter() {
+        let activeSessionId = request.resource.data.get('activeSessionId', null);
+        let activeAttendanceId = request.resource.data.get('activeAttendanceId', null);
+        let isLegacy = request.resource.data.get('activeSessionIsLegacy', false);
+        return activeSessionId == null
+          ? request.resource.data.get('active', false) != true &&
+            activeAttendanceId == null && isLegacy != true
+          : request.resource.data.get('active', false) == true &&
+           activeAttendanceId != null &&
+           getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.ownerUid == request.auth.uid &&
+           getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.employeeId == request.resource.data.employeeId &&
+           getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.activeSessionId == activeSessionId &&
+           getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.active == true &&
+           (isLegacy == true
+            ? activeSessionId == 'legacy_' + activeAttendanceId &&
+              getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.get('checkInTime', null) != null &&
+              getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.get('checkOutTime', null) == null
+            :
+            (getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(activeSessionId)).data.ownerUid == request.auth.uid &&
+             getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(activeSessionId)).data.employeeId == request.resource.data.employeeId &&
+             getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(activeSessionId)).data.active == true &&
+             getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(activeSessionId)).data.get('checkOutTime', null) == null));
+      }
+
+      function validLockTransition() {
+        let previousSessionId = resource.data.get('activeSessionId', null);
+        let activeSessionId = request.resource.data.get('activeSessionId', null);
+        let activeAttendanceId = resource.data.get('activeAttendanceId', null);
+        return previousSessionId == null ||
+          (activeSessionId == previousSessionId &&
+           request.resource.data.get('activeAttendanceId', null) == activeAttendanceId &&
+           request.resource.data.get('activeSessionIsLegacy', false) ==
+             resource.data.get('activeSessionIsLegacy', false)) ||
+          (resource.data.get('activeSessionIsLegacy', false) == true
+            ? getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.active == false &&
+              getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.checkOutTime != null
+            : getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(previousSessionId)).data.active == false &&
+              getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)/sessions/$(previousSessionId)).data.checkOutTime != null &&
+              getAfter(/databases/$(database)/documents/attendance/$(activeAttendanceId)).data.get('activeSessionId', null) == null);
+      }
+
+      function validSessionParentAndLockAfter(sessionId) {
+        let parent = getAfter(/databases/$(database)/documents/attendance/$(attendanceId)).data;
+        let lock = getAfter(lockRef()).data;
+        return parent.ownerUid == request.auth.uid &&
+          parent.employeeId == request.resource.data.employeeId &&
+          (request.resource.data.active == true
+            ? parent.activeSessionId == sessionId &&
+              parent.active == true &&
+              lock.active == true &&
+              lock.activeSessionId == sessionId &&
+              lock.activeAttendanceId == attendanceId
+            : request.resource.data.active == false &&
+              parent.activeSessionId == null &&
+              parent.active == false &&
+              lock.active == false &&
+              lock.activeSessionId == null &&
+              lock.activeAttendanceId == null);
+      }
+
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isAdmin() ||
+        (signedIn() &&
+         request.resource.data.ownerUid == request.auth.uid &&
+         ownsEmployee(request.resource.data.employeeId) &&
+         (request.resource.data.get('recordType', '') != 'attendanceDay' ||
+          request.resource.data.get('activeSessionId', null) == null) &&
+         (request.resource.data.get('recordType', '') != 'attendanceLock' ||
+          (request.resource.data.get('activeSessionId', null) == null &&
+           request.resource.data.get('active', false) != true)));
+
+      allow update: if isAdmin() ||
+        (signedIn() &&
+         resource.data.ownerUid == request.auth.uid &&
+         request.resource.data.ownerUid == request.auth.uid &&
+         resource.data.employeeId == request.resource.data.employeeId &&
+         ownsEmployee(request.resource.data.employeeId) &&
+         (resource.data.get('recordType', '') != 'attendanceDay' ||
+          request.resource.data.get('recordType', '') == 'attendanceDay') &&
+         (resource.data.get('recordType', '') != 'attendanceLock' ||
+          request.resource.data.get('recordType', '') == 'attendanceLock') &&
+         validParentPointerAfter() &&
+         (request.resource.data.get('recordType', '') != 'attendanceLock' ||
+          (validLockTransition() && validLockTargetAfter())));
+
+      allow delete: if isAdmin();
+
+      match /locationHistory/{pingId} {
+        allow read: if isAdmin() ||
+          (signedIn() &&
+           get(/databases/$(database)/documents/attendance/$(attendanceId)).data.ownerUid == request.auth.uid);
+
+        allow create: if isAdmin() ||
+          (signedIn() &&
+           request.resource.data.ownerUid == request.auth.uid &&
+           request.resource.data.uid == request.auth.uid &&
+           get(/databases/$(database)/documents/attendance/$(attendanceId)).data.ownerUid == request.auth.uid &&
+           request.resource.data.employeeId == get(/databases/$(database)/documents/attendance/$(attendanceId)).data.employeeId &&
+           ownsEmployee(request.resource.data.employeeId));
+
+        allow update, delete: if isAdmin();
+      }
+
+      match /sessions/{sessionId} {
+        allow read: if isAdmin() ||
+          (signedIn() &&
+           get(/databases/$(database)/documents/attendance/$(attendanceId)).data.ownerUid == request.auth.uid);
+        allow create, update: if isAdmin() ||
+          (signedIn() &&
+           request.resource.data.ownerUid == request.auth.uid &&
+           getAfter(/databases/$(database)/documents/attendance/$(attendanceId)).data.ownerUid == request.auth.uid &&
+           request.resource.data.employeeId == getAfter(/databases/$(database)/documents/attendance/$(attendanceId)).data.employeeId &&
+           ownsEmployee(request.resource.data.employeeId) &&
+           validSessionParentAndLockAfter(sessionId));
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /adminNotifications/{notificationId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

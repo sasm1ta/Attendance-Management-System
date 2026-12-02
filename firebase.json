@@ -1,0 +1,33 @@
+{
+  "flutter": {
+    "platforms": {
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "attendance-management-de-8f1e1",
+          "configurations": {
+            "android": "1:716165832467:android:00ebdbedc78c9e54dbc4e6",
+            "web": "1:716165832467:web:a61b681acbd90339dbc4e6"
+          }
+        }
+      },
+      "android": {
+        "default": {
+          "projectId": "attendance-management-de-8f1e1",
+          "appId": "1:716165832467:android:00ebdbedc78c9e54dbc4e6",
+          "fileOutput": "android/app/google-services.json"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "firestore": {
+      "port": 8080
+    }
+  }
+}
