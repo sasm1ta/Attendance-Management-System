@@ -402,6 +402,8 @@ class _AttendancePageState extends State<AttendancePage>
 
   Position? latestPosition;
   List<Map<String, dynamic>> projectSites = [];
+  bool _projectSitesLoaded = false;
+  Future<void>? _loadProjectSitesFuture;
   String? selectedProjectSiteId;
   bool _hasManualSiteSelection = false;
   String? activeSessionSiteId;
@@ -665,7 +667,23 @@ class _AttendancePageState extends State<AttendancePage>
     }
   }
 
-  Future<void> loadProjectSites() async {
+  Future<void> loadProjectSites({bool forceRefresh = false}) {
+    if (!forceRefresh && _projectSitesLoaded && projectSites.isNotEmpty) {
+      return Future.value();
+    }
+    if (_loadProjectSitesFuture != null) {
+      return _loadProjectSitesFuture!;
+    }
+    final future = _fetchProjectSites();
+    _loadProjectSitesFuture = future;
+    return future.whenComplete(() {
+      if (identical(_loadProjectSitesFuture, future)) {
+        _loadProjectSitesFuture = null;
+      }
+    });
+  }
+
+  Future<void> _fetchProjectSites() async {
     final prefs = await SharedPreferences.getInstance();
     final local = prefs.getString('project_sites');
     final loaded = <Map<String, dynamic>>[];
@@ -715,6 +733,7 @@ class _AttendancePageState extends State<AttendancePage>
 
     if (!mounted) return;
     setState(() {
+      _projectSitesLoaded = true;
       projectSites = uniqueLoaded;
       if (activeSessionSiteId != null || activeSessionSiteName != null) {
         final activeSite = uniqueLoaded.where((site) {
@@ -1021,24 +1040,34 @@ class _AttendancePageState extends State<AttendancePage>
         return false;
       }
 
-      final position = useFastCheckout
-          ? await Geolocator.getCurrentPosition(
-              locationSettings: const LocationSettings(
-                accuracy: LocationAccuracy.high,
-                timeLimit: Duration(seconds: 5),
-              ),
-            ).catchError((Object error) async {
-              final last = kIsWeb
-                  ? null
-                  : await Geolocator.getLastKnownPosition();
-              if (last != null) return last;
-              if (latestPosition != null) return latestPosition!;
-              throw error;
-            })
-          : await acquireBestLocation(
-              maximumReadings: 3,
-              totalTimeout: const Duration(seconds: 20),
-            );
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: useFastCheckout
+              ? const Duration(seconds: 5)
+              : const Duration(seconds: 15),
+        ),
+      ).catchError((Object error) async {
+        if (!useFastCheckout) throw error;
+        final last = kIsWeb
+            ? null
+            : await Geolocator.getLastKnownPosition();
+        if (last != null) return last;
+        if (latestPosition != null) return latestPosition!;
+        throw error;
+      });
+
+      if (!AttendanceMonitor.isAccuracyAcceptable(position.accuracy)) {
+        if (mounted) {
+          setState(() {
+            locationStatus =
+                'GPS accuracy too low (${position.accuracy.toStringAsFixed(1)} m; max ${AttendanceMonitor.maxGpsAccuracyMeters.toInt()} m)';
+            isInsideRegion = false;
+            regionStatus = 'Move to an open area and try again';
+          });
+        }
+        return false;
+      }
 
       latestPosition = position;
 
@@ -1046,7 +1075,9 @@ class _AttendancePageState extends State<AttendancePage>
 
       employeeMapLocation = employeeLocation;
 
-      await loadProjectSites();
+      if (!_projectSitesLoaded || projectSites.isEmpty) {
+        await loadProjectSites();
+      }
 
       final prefs = await SharedPreferences.getInstance();
       final availableSites = List<Map<String, dynamic>>.from(projectSites);
@@ -1224,16 +1255,6 @@ class _AttendancePageState extends State<AttendancePage>
         }
       }
 
-      if (fetchAddress) {
-        if (useFastCheckout) {
-          await updateAddress(
-            position,
-          ).timeout(const Duration(seconds: 5), onTimeout: () {});
-        } else {
-          await updateAddress(position);
-        }
-      }
-
       return insideAnySite;
     } catch (e) {
       if (mounted) {
@@ -1315,7 +1336,7 @@ class _AttendancePageState extends State<AttendancePage>
       final targetSiteName =
           targetSite?['name']?.toString() ?? nearestSiteName;
 
-      final inside = await detectLocation(fetchAddress: true);
+      final inside = await detectLocation(fetchAddress: false);
 
       if (!mounted) return;
 
@@ -1339,18 +1360,8 @@ class _AttendancePageState extends State<AttendancePage>
       }
 
       final now = DateTime.now();
-
-      final address = addressStatus;
-
-      if (address.isEmpty ||
-          address == 'Address unavailable' ||
-          address == 'Getting address...' ||
-          address == 'Address not detected') {
-        showMessage(
-          'Unable to get check-in address. Please detect location again.',
-        );
-        return;
-      }
+      final coordinates =
+          '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
 
       await AttendanceStorage.saveAttendance(
         employeeId: widget.employeeId,
@@ -1361,7 +1372,7 @@ class _AttendancePageState extends State<AttendancePage>
         projectSiteName: nearestSiteName,
         latitude: position.latitude,
         longitude: position.longitude,
-        address: address,
+        address: coordinates,
         accuracy: position.accuracy,
       );
 
@@ -1429,13 +1440,8 @@ class _AttendancePageState extends State<AttendancePage>
         return;
       }
 
-      final address =
-          (addressStatus.isEmpty ||
-              addressStatus == 'Address not detected' ||
-              addressStatus == 'Getting address...' ||
-              addressStatus == 'Address unavailable')
-          ? 'Address unavailable'
-          : addressStatus;
+      final coordinates =
+          '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
 
       final now = DateTime.now();
 
@@ -1448,7 +1454,7 @@ class _AttendancePageState extends State<AttendancePage>
           checkOutTime: now,
           latitude: position.latitude,
           longitude: position.longitude,
-          address: address,
+          address: coordinates,
           accuracy: position.accuracy,
         );
       } catch (_) {

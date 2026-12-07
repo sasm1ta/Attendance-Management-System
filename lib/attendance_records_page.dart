@@ -89,6 +89,25 @@ class _AttendanceRecordsPageState extends State<AttendanceRecordsPage> {
     return value;
   }
 
+  String formatLocation(
+    Map<String, dynamic> record, {
+    required String latKey,
+    required String lngKey,
+    required String addressKey,
+  }) {
+    final lat = record[latKey];
+    final lng = record[lngKey];
+    if (lat is num && lng is num) {
+      return '${lat.toDouble().toStringAsFixed(6)}, ${lng.toDouble().toStringAsFixed(6)}';
+    }
+    final parsedLat = double.tryParse(lat?.toString() ?? '');
+    final parsedLng = double.tryParse(lng?.toString() ?? '');
+    if (parsedLat != null && parsedLng != null) {
+      return '${parsedLat.toStringAsFixed(6)}, ${parsedLng.toStringAsFixed(6)}';
+    }
+    return valueOf(record, addressKey);
+  }
+
   String formatTime(Object? value) {
     if (value == null) return '--';
 
@@ -631,8 +650,13 @@ class _AttendanceRecordsPageState extends State<AttendanceRecordsPage> {
 
               buildDetail(
                 icon: Icons.place_outlined,
-                label: 'CHECK-IN ADDRESS',
-                value: valueOf(record, 'checkInAddress'),
+                label: 'CHECK-IN LOCATION',
+                value: formatLocation(
+                  record,
+                  latKey: 'checkInLatitude',
+                  lngKey: 'checkInLongitude',
+                  addressKey: 'checkInAddress',
+                ),
               ),
 
               buildDetail(
@@ -643,8 +667,13 @@ class _AttendanceRecordsPageState extends State<AttendanceRecordsPage> {
 
               buildDetail(
                 icon: Icons.place_rounded,
-                label: 'CHECK-OUT ADDRESS',
-                value: valueOf(record, 'checkOutAddress'),
+                label: 'CHECK-OUT LOCATION',
+                value: formatLocation(
+                  record,
+                  latKey: 'checkOutLatitude',
+                  lngKey: 'checkOutLongitude',
+                  addressKey: 'checkOutAddress',
+                ),
               ),
 
               buildDetail(
